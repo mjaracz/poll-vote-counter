@@ -1,0 +1,170 @@
+services:
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats-data:/data
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: twitter_voting
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./configs/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./configs/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./configs/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+  provider-mock:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: provider-mock
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: provider-mock
+      HTTP_ADDR: ":8081"
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - otel-collector
+    ports:
+      - "8081:8081"
+
+  poll-manager:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: poll-manager
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: poll-manager
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/twitter_voting?sslmode=disable
+      NATS_URL: nats://nats:4222
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - postgres
+      - nats
+      - otel-collector
+    ports:
+      - "8080:8080"
+
+  source-ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: source-ingestion
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: source-ingestion
+      HTTP_ADDR: ":8082"
+      NATS_URL: nats://nats:4222
+      PROVIDER_MOCK_BASE_URL: http://provider-mock:8081
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - nats
+      - provider-mock
+      - otel-collector
+    ports:
+      - "8082:8082"
+
+  vote-aggregator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: vote-aggregator
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: vote-aggregator
+      HTTP_ADDR: ":8083"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/twitter_voting?sslmode=disable
+      NATS_URL: nats://nats:4222
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - postgres
+      - nats
+      - otel-collector
+    ports:
+      - "8083:8083"
+
+  query-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: query-api
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: query-api
+      HTTP_ADDR: ":8084"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/twitter_voting?sslmode=disable
+      NATS_URL: nats://nats:4222
+      REDIS_ADDR: redis:6379
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - postgres
+      - nats
+      - redis
+      - otel-collector
+    ports:
+      - "8084:8084"
+
+volumes:
+  nats-data:
+  postgres-data:
+  redis-data:
+  grafana-data:

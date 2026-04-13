@@ -1,0 +1,140 @@
+services:
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats-data:/data
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: twitter_voting
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./configs/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+
+  provider-mock:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: provider-mock
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: provider-mock
+      HTTP_ADDR: ":8081"
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - otel-collector
+    restart: always
+    ports:
+      - "18081:8081"
+
+  poll-manager:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: poll-manager
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: poll-manager
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/twitter_voting?sslmode=disable
+      NATS_URL: nats://nats:4222
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - postgres
+      - nats
+      - otel-collector
+    restart: always
+    ports:
+      - "18080:8080"
+
+  source-ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: source-ingestion
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: source-ingestion
+      HTTP_ADDR: ":8082"
+      NATS_URL: nats://nats:4222
+      PROVIDER_MOCK_BASE_URL: http://provider-mock:8081
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - nats
+      - provider-mock
+      - otel-collector
+    restart: always
+    ports:
+      - "18082:8082"
+
+  vote-aggregator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: vote-aggregator
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: vote-aggregator
+      HTTP_ADDR: ":8083"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/twitter_voting?sslmode=disable
+      NATS_URL: nats://nats:4222
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - postgres
+      - nats
+      - otel-collector
+    restart: always
+    ports:
+      - "18083:8083"
+
+  query-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: query-api
+    env_file:
+      - .env.example
+    environment:
+      SERVICE_NAME: query-api
+      HTTP_ADDR: ":8084"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/twitter_voting?sslmode=disable
+      NATS_URL: nats://nats:4222
+      REDIS_ADDR: redis:6379
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4318
+    depends_on:
+      - postgres
+      - nats
+      - redis
+      - otel-collector
+    restart: always
+    ports:
+      - "18084:8084"
+
+volumes:
+  nats-data:
+  postgres-data:
+  redis-data:
